@@ -1,332 +1,265 @@
+
 const express = require("express");
 const router = express.Router();
-const mongoose = require("mongoose");
+
 const User = require("../models/User");
+const connectDB = require("../dbconfig");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcrypt");
 
-const JWT_SECRET = process.env.JWT_SECRET || "mysecretkey";
+const JWT_SECRET = process.env.JWT_SECRET;
 
+// ==========================================
+// DATABASE CONNECTION
+// ==========================================
 
-// ======================================================
-// Wait for MongoDB connection (handles serverless cold starts)
-// ======================================================
-
-const ensureMongoConnected = async (timeoutMs = 8000) => {
-  if (mongoose.connection.readyState === 1) {
+const ensureMongoConnected = async () => {
+  try {
+    await connectDB();
     return true;
+  } catch (error) {
+    console.error("MongoDB connection failed:", error.message);
+    return false;
   }
-
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      resolve(false);
-    }, timeoutMs);
-
-    mongoose.connection.once("connected", () => {
-      clearTimeout(timer);
-      resolve(true);
-    });
-  });
 };
 
-
-// ======================================================
+// ==========================================
 // REGISTER
-// ======================================================
+// ==========================================
 
 router.post("/register", async (req, res) => {
-
-  console.log("=================================");
-  console.log("📝 REGISTER REQUEST");
-  console.log("Body:", req.body);
-  console.log("MongoDB state:", mongoose.connection.readyState);
-  console.log("=================================");
+  console.log("REGISTER REQUEST");
 
   try {
-
     const { name, email, password, role } = req.body;
 
-    // -----------------------------
-    // Validate fields
-    // -----------------------------
-
-    if (!name || !email || !password) {
-
+    // Validate required fields
+    if (
+      typeof name !== "string" ||
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !name.trim() ||
+      !email.trim() ||
+      !password.trim()
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Name, email and password are required"
+        message: "Please provide valid name, email and password."
       });
-
     }
 
-
-    // -----------------------------
-    // Clean email
-    // -----------------------------
-
+    // Validate email
     const normalizedEmail = email.trim().toLowerCase();
 
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    // -----------------------------
-    // Check MongoDB (waits for cold-start connections)
-    // -----------------------------
+    if (!emailRegex.test(normalizedEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid email address."
+      });
+    }
 
+    // Validate password
+    if (password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must contain at least 6 characters."
+      });
+    }
+
+    // Validate role
+    const selectedRole = role || "student";
+
+    if (!["teacher", "student"].includes(selectedRole)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid role selected."
+      });
+    }
+
+    // Connect to MongoDB
     const ready = await ensureMongoConnected();
 
     if (!ready) {
-
-      console.log("❌ MongoDB is NOT connected");
-
       return res.status(503).json({
         success: false,
-        message: "Database is not connected"
+        message: "Database connection failed. Please try again later."
       });
-
     }
 
-
-    // -----------------------------
-    // Check if email already exists
-    // -----------------------------
-
-    console.log("🔍 Checking email:", normalizedEmail);
-
+    // Check existing user
     const existingUser = await User.findOne({
       email: normalizedEmail
     });
 
-    console.log("🔍 Existing user:", existingUser);
-
-
     if (existingUser) {
-
-      console.log("❌ Email already exists");
-
-      return res.status(400).json({
+      return res.status(409).json({
         success: false,
-        message: "User already exists"
+        message: "User already exists. Please login."
       });
-
     }
 
-
-    // -----------------------------
     // Hash password
-    // -----------------------------
-
     const hashedPassword = await bcrypt.hash(password, 10);
 
-
-    // -----------------------------
     // Create user
-    // -----------------------------
-
     const newUser = new User({
-
       name: name.trim(),
-
       email: normalizedEmail,
-
       password: hashedPassword,
-
-      role: role || "student"
-
+      role: selectedRole
     });
 
-
-    // -----------------------------
     // Save user
-    // -----------------------------
-
     const savedUser = await newUser.save();
 
-
-    console.log("=================================");
-    console.log("✅ USER SAVED TO MONGODB");
-    console.log(savedUser);
-    console.log("=================================");
-
-
-    // -----------------------------
-    // Response
-    // -----------------------------
+    console.log("User registered successfully:", savedUser._id);
 
     return res.status(201).json({
-
       success: true,
-
-      message: "User registered successfully",
-
+      message: "Registration successful!",
       user: {
-
         id: savedUser._id,
-
         name: savedUser.name,
-
         email: savedUser.email,
-
         role: savedUser.role
-
       }
-
     });
-
 
   } catch (error) {
+    console.error("REGISTER ERROR:", error);
 
-    console.error("❌ REGISTER ERROR:", error);
+    // Duplicate email error
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "Email already registered. Please login."
+      });
+    }
+
+    // Mongoose validation error
+    if (error.name === "ValidationError") {
+      return res.status(400).json({
+        success: false,
+        message: error.message
+      });
+    }
 
     return res.status(500).json({
-
       success: false,
-
-      message: error.message || "Registration failed"
-
+      message: "Registration failed due to a server error."
     });
-
   }
-
 });
 
-
-// ======================================================
+// ==========================================
 // LOGIN
-// ======================================================
+// ==========================================
 
 router.post("/login", async (req, res) => {
+  console.log("LOGIN REQUEST");
 
   try {
-
     const { email, password } = req.body;
 
-    const normalizedEmail = (email || "")
-      .trim()
-      .toLowerCase();
+    // Validate fields
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Email and password are required."
+      });
+    }
 
+    // Check JWT secret
+    if (!JWT_SECRET) {
+      console.error("JWT_SECRET is missing.");
 
-    // -----------------------------
-    // Check MongoDB (waits for cold-start connections)
-    // -----------------------------
+      return res.status(500).json({
+        success: false,
+        message: "Server authentication configuration error."
+      });
+    }
 
+    // Connect to MongoDB
     const ready = await ensureMongoConnected();
 
     if (!ready) {
-
       return res.status(503).json({
         success: false,
-        message: "Database is not connected"
+        message: "Database connection failed. Please try again later."
       });
-
     }
 
-
-    // -----------------------------
     // Find user
-    // -----------------------------
+    const normalizedEmail = email.trim().toLowerCase();
 
     const user = await User.findOne({
       email: normalizedEmail
     });
 
-
     if (!user) {
-
       return res.status(404).json({
-
         success: false,
-
-        message: "User not found"
-
+        message: "User not found. Please register first."
       });
-
     }
 
-
-    // -----------------------------
-    // Check password
-    // -----------------------------
-
+    // Compare password
     const isMatch = await bcrypt.compare(
       password,
       user.password
     );
 
-
     if (!isMatch) {
-
       return res.status(401).json({
-
         success: false,
-
-        message: "Invalid password"
-
+        message: "Invalid password."
       });
-
     }
 
-
-    // -----------------------------
-    // Create JWT
-    // -----------------------------
-
+    // Generate JWT
     const token = jwt.sign(
-
       {
         id: user._id,
         role: user.role
       },
-
       JWT_SECRET,
-
       {
         expiresIn: "1d"
       }
-
     );
 
-
-    // -----------------------------
-    // Response
-    // -----------------------------
-
-    return res.json({
-
+    // Successful response
+    return res.status(200).json({
       success: true,
-
-      message: "Login successful",
-
+      message: "Login successful!",
       token,
-
       user: {
-
         id: user._id,
-
         name: user.name,
-
         email: user.email,
-
         role: user.role
-
       }
-
     });
-
 
   } catch (error) {
-
-    console.error("❌ LOGIN ERROR:", error);
+    console.error("LOGIN ERROR:", error);
 
     return res.status(500).json({
-
       success: false,
-
-      message: error.message || "Login failed"
-
+      message: "Login failed due to a server error."
     });
-
   }
-
 });
 
+// ==========================================
+// EXPORT ROUTER
+// ==========================================
 
 module.exports = router;
